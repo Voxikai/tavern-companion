@@ -1,0 +1,70 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Test
+        run: python -m pytest -q tests
+
+      - name: Build
+        run: pyinstaller --noconfirm --clean TavernCompanion.spec
+
+      - name: Upload unsigned build
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: TavernCompanion-unsigned
+          path: dist/TavernCompanion.exe
+          if-no-files-found: error
+
+      # Signing (enabled once SignPath Foundation approves the project): set the repository variable
+      # SIGNPATH_ENABLED=true and the secret SIGNPATH_API_TOKEN. Each request is approved by hand in SignPath.
+      - name: Sign with SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: tavern-companion
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Pick the release file
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          if (Test-Path signed/TavernCompanion.exe) { Copy-Item signed/TavernCompanion.exe out/ } else { Copy-Item dist/TavernCompanion.exe out/ }
+          (Get-FileHash out/TavernCompanion.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii out/TavernCompanion.exe.sha256
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/TavernCompanion.exe
+            out/TavernCompanion.exe.sha256
